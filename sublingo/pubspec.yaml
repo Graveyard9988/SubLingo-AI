@@ -1,5 +1,5 @@
 name: sublingo
-version: 0.1.0+1
+version: 0.2.0+2
 publish_to: none
 environment:
   sdk: ^3.9.0
@@ -7,6 +7,9 @@ dependencies:
   flutter:
     sdk: flutter
   material_ui: ^1.13.0
+  flutter_secure_storage: 10.0.0
+  record: 7.2.0
+  flutter_soloud: 5.6.1
   file_picker: ^10.3.10
   path_provider: ^2.1.5
   http: ^1.4.0

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'extract.dart';
+import 'live.dart';
+import 'vault.dart';
 import 'package:flutter/services.dart';
 import 'dart:math';
 
@@ -44,6 +46,7 @@ class _Studio extends State<Studio> {
   TextEditingController field(String label, [String value = '']) =>
       values.putIfAbsent(label, () => TextEditingController(text: value));
   String val(String l) => field(l).text.trim();
+  final vault = KeyVault();
   final keys = <String>[],
       models = <String>{'gemini-4-neon', 'gemini-4-carbon', 'gemini-helium'};
   final selected = <int>{}, undo = <String>[], redo = <String>[];
@@ -73,6 +76,12 @@ class _Studio extends State<Studio> {
     dir = await (await getApplicationSupportDirectory()).create(
       recursive: true,
     );
+    try {
+      await vault.restore();
+      keys.addAll(vault.saved);
+    } catch (_) {
+      status = 'دسترسی به مخزن کلید ممکن نشد. فقط کلید موقت فعال است.';
+    }
     if (mounted) setState(() => ready = true);
     if (Platform.isAndroid) {
       bridge.setMethodCallHandler((call) async {
@@ -359,6 +368,60 @@ class _Studio extends State<Studio> {
     }
   }
 
+  Future<void> manageKey(String k, {bool remove = false}) async {
+    final stored = vault.saved.contains(k);
+    if (remove && stored) {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text('حذف کلید از دستگاه؟'),
+          content: Text(
+            'کلید از برنامه و حافظه امن این دستگاه حذف می‌شود. کلید نزد گوگل همچنان معتبر است.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: Text('انصراف'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: Text('حذف'),
+            ),
+          ],
+        ),
+      );
+      if (yes != true) return;
+    }
+    if (stored || !remove) {
+      try {
+        await vault.persist(k, !remove && !stored);
+      } catch (_) {
+        refresh('تغییر حافظه امن انجام نشد');
+        return;
+      }
+    }
+    if (remove) keys.remove(k);
+    refresh(
+      remove
+          ? 'کلید حذف شد'
+          : stored
+          ? 'ذخیره حذف شد. کلید تا پایان این نشست فعال است.'
+          : 'کلید روی این دستگاه ذخیره شد',
+    );
+  }
+
+  Future<void> showLive() async {
+    if (keys.isEmpty) {
+      refresh('ابتدا در بخش Gemini یک کلید اضافه کنید');
+      return;
+    }
+    await player?.pause();
+    if (mounted)
+      await Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => Live(List.unmodifiable(keys))));
+  }
+
   Future<void> addKey() async {
     final k = val('API Key');
     if (k.isEmpty) return;
@@ -449,6 +512,11 @@ class _Studio extends State<Studio> {
         appBar: AppBar(
           title: Text('SubLingo AI'),
           actions: [
+            IconButton(
+              tooltip: 'ترجمه زنده صوت',
+              icon: Icon(Icons.mic),
+              onPressed: busy || !ready ? null : () => guard(showLive),
+            ),
             button('تاریخچه', () => guard(history)),
             SizedBox(width: 8),
           ],
@@ -506,7 +574,7 @@ class _Studio extends State<Studio> {
                                 children: [
                                   group([
                                     Text(
-                                      'کلیدها فقط در حافظه می‌مانند. متن برای Google ارسال می‌شود. سوابق روی دستگاه ذخیره می‌شوند.',
+                                      'کلیدها موقت‌اند مگر «ذخیره» را بزنید. متن برای Google ارسال می‌شود. سوابق روی دستگاه ذخیره می‌شوند.',
                                     ),
                                     input('API Key', secret: true),
                                     button(
@@ -514,16 +582,39 @@ class _Studio extends State<Studio> {
                                       () => guard(addKey),
                                     ),
                                     for (int i = 0; i < keys.length; i++)
-                                      InputChip(
-                                        label: Text(
-                                          'کلید ' + (i + 1).toString(),
-                                        ),
-                                        onDeleted: busy
-                                            ? null
-                                            : () {
-                                                keys.removeAt(i);
-                                                refresh();
-                                              },
+                                      Wrap(
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          Text(
+                                            'کلید ' +
+                                                (i + 1).toString() +
+                                                (vault.saved.contains(keys[i])
+                                                    ? ' • ذخیره‌شده'
+                                                    : ' • موقت'),
+                                          ),
+                                          if (vault.available)
+                                            button(
+                                              vault.saved.contains(keys[i])
+                                                  ? 'تبدیل به موقت'
+                                                  : 'ذخیره',
+                                              () => guard(
+                                                () => manageKey(keys[i]),
+                                              ),
+                                            ),
+                                          IconButton(
+                                            tooltip: 'حذف کلید',
+                                            icon: Icon(Icons.delete_outline),
+                                            onPressed: busy
+                                                ? null
+                                                : () => guard(
+                                                    () => manageKey(
+                                                      keys[i],
+                                                      remove: true,
+                                                    ),
+                                                  ),
+                                          ),
+                                        ],
                                       ),
                                     input('مدل'),
                                     PopupMenuButton<String>(
