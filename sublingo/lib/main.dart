@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'dart:math';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:path_provider/path_provider.dart';
@@ -65,16 +66,35 @@ class _Studio extends State<Studio> {
     init();
   }
 
+  static const bridge = MethodChannel('sublingo/files');
   Future<void> init() async {
     dir = await (await getApplicationSupportDirectory()).create(
       recursive: true,
     );
     if (mounted) setState(() => ready = true);
+    if (Platform.isAndroid) {
+      bridge.setMethodCallHandler((call) async {
+        if (call.method == 'shared' && !busy) {
+          await guard(() => open(call.arguments[0], call.arguments[1]));
+        } else {
+          refresh(
+            busy
+                ? 'در حال پردازش، بعداً دوباره ارسال کنید'
+                : 'خواندن فایل ممکن نشد',
+          );
+        }
+      });
+      await bridge.invokeMethod('open');
+    }
   }
 
   @override
   void dispose() {
     stop = true;
+    if (Platform.isAndroid) {
+      bridge.setMethodCallHandler(null);
+      bridge.invokeMethod('stop');
+    }
     player?.dispose();
     for (final c in values.values) {
       c.dispose();
@@ -239,7 +259,7 @@ class _Studio extends State<Studio> {
     );
     var path = await FilePicker.platform.saveFile(
       fileName: name.replaceFirst(RegExp(r'\.[^.]+$'), '') + '.fa.$out',
-      bytes: data,
+      bytes: Platform.isWindows ? null : data,
     );
     if (path == null) return;
     if (Platform.isWindows) {
@@ -271,6 +291,13 @@ class _Studio extends State<Studio> {
     ];
     final clock = Stopwatch()..start();
     if (todo.isNotEmpty) checkpoint();
+    if (Platform.isAndroid) {
+      try {
+        await bridge.invokeMethod('start');
+      } on PlatformException {
+        refresh('ترجمه فقط در پیش‌زمینه');
+      }
+    }
     try {
       for (int i = 0; i < todo.length && !stop; i += 16) {
         var batch = todo.skip(i).take(16);
@@ -326,6 +353,7 @@ class _Studio extends State<Studio> {
       if (stop) refresh('متوقف شد');
     } finally {
       api.client.close();
+      if (Platform.isAndroid) await bridge.invokeMethod('stop');
     }
   }
 
@@ -345,10 +373,9 @@ class _Studio extends State<Studio> {
   }
 
   Future<void> movie() async {
-    final path = (await FilePicker.platform.pickFiles(type: FileType.video))
-        ?.files
-        .single
-        .path;
+    final path = (await FilePicker.platform.pickFiles(
+      type: FileType.video,
+    ))?.files.single.path;
     if (path == null) return;
     player ??= Player();
     video ??= VideoController(player!);
