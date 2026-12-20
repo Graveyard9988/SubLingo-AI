@@ -1,3 +1,41 @@
+# SubLingo AI
+
+[Android and Windows builds](https://github.com/Graveyard9988/SubLingo-AI/actions/workflows/build.yml) · [Flutter source](sublingo) · [Original Node.js application](#-subtitle-translator)
+
+## راهنمای نسخهٔ آزمایشی فارسی
+
+برای دریافت برنامه از بخش Actions اجرای موفق را باز کنید. در Artifacts بستهٔ SubLingo-Linux حاوی APK اندروید است و بستهٔ SubLingo-Windows نصب‌کننده و فایل قابل‌حمل ویندوز را دارد. نسخهٔ قابل‌حمل را کامل از حالت فشرده خارج کنید و سپس sublingo.exe را اجرا کنید. این ساخت‌ها برای آزمایش هستند. امضای آزمایشی اندروید ممکن است بین ساخت‌ها تغییر کند، پس پیش از حذف نسخهٔ قبلی از ترجمه‌ها خروجی بگیرید.
+
+1. فایل SRT یا VTT را باز کنید. برای استخراج از فیلم به «ویرایش و خروجی» بروید و «استخراج MKV / MP4» را بزنید.
+2. در بخش Gemini کلید شخصی خود را با «بررسی و افزودن» وارد کنید. برای چند کلید این مرحله را تکرار کنید. بررسی، فهرست مدل‌ها را درخواست می‌کند و سهمیه یا مجوز ترجمه را تضمین نمی‌کند.
+3. مدل متنی را انتخاب کنید یا شناسهٔ آن را بنویسید. «بازبین» و «جایگزین» اختیاری‌اند. بازبینی درخواست دیگری به گوگل می‌فرستد و می‌تواند هزینه را افزایش دهد. هزینه با نرخ‌های واردشده تخمین زده می‌شود.
+4. «ترجمه / ادامه» فقط خطوط خالی را پردازش می‌کند. برای ترجمهٔ دوباره، خطوط دلخواه را علامت بزنید. تغییر مدل یا لحن، ترجمه‌های قبلی را خودکار پاک نمی‌کند.
+5. برای ادامهٔ یک پروژه آن را از «تاریخچه» باز کنید و دوباره کلید را وارد کنید. ترجمهٔ پوشه پروژه‌ها را در تاریخچه نگه می‌دارد. هر خروجی را جداگانه با نام جدید ذخیره کنید.
+
+### Privacy and limits
+
+The Flutter app sends subtitle text, instructions, protected names and optional drafts directly to Google. Keys live in memory only. History contains plaintext subtitle projects in the application support directory. A completed batch is saved locally. Interrupted requests may be billed again on retry. Foreground processing on Android requires the app process to remain alive.
+
+The mobile and desktop port targets Persian. UTF-8 and BOM-marked UTF-16 are supported. ASS/SSA uses standard dialogue fields. LRC has no explicit end times. Converting between formats can discard positioning, styling and metadata. Video import reads the first supported UTF-8 SubRip track in MKV or tx3g track in non-fragmented MP4. Check synchronization for edited timelines. Bitmap subtitles, OCR and live audio translation are outside this preview.
+
+### Build the Flutter app
+
+Use Flutter 3.50.3 and a clean checkout. In Git Bash or Bash run the following from the repository root. The preparation step generates native runners and applies Android integration. Run it once per clean checkout.
+
+```sh
+cd sublingo
+bash prepare.sh
+flutter pub get
+flutter analyze
+flutter test
+```
+
+Run `flutter build apk --release` with the Android toolchain or `flutter build windows --release` on Windows with Visual Studio C++ tools. The [workflow](.github/workflows/build.yml) packages Windows with Inno Setup 6.
+
+The original MIT-licensed translator remains available below. Its provider, encoding and language lists describe the Node.js version only.
+
+---
+
 # 🎬 Subtitle Translator
 
 Translate subtitles with Claude, ChatGPT, Gemini, 26 other LLM services, DeepL and other machine translation, or a free engine that needs no key. Built with Hebrew in mind, works for any language pair.
