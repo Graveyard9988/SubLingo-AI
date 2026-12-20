@@ -10,13 +10,21 @@
 2. در بخش Gemini کلید شخصی خود را با «بررسی و افزودن» وارد کنید. برای چند کلید این مرحله را تکرار کنید. بررسی، فهرست مدل‌ها را درخواست می‌کند و سهمیه یا مجوز ترجمه را تضمین نمی‌کند.
 3. مدل متنی را انتخاب کنید یا شناسهٔ آن را بنویسید. «بازبین» و «جایگزین» اختیاری‌اند. بازبینی درخواست دیگری به گوگل می‌فرستد و می‌تواند هزینه را افزایش دهد. هزینه با نرخ‌های واردشده تخمین زده می‌شود.
 4. «ترجمه / ادامه» فقط خطوط خالی را پردازش می‌کند. برای ترجمهٔ دوباره، خطوط دلخواه را علامت بزنید. تغییر مدل یا لحن، ترجمه‌های قبلی را خودکار پاک نمی‌کند.
-5. برای ادامهٔ یک پروژه آن را از «تاریخچه» باز کنید و دوباره کلید را وارد کنید. ترجمهٔ پوشه پروژه‌ها را در تاریخچه نگه می‌دارد. هر خروجی را جداگانه با نام جدید ذخیره کنید.
+5. برای ادامهٔ یک پروژه آن را از «تاریخچه» باز کنید و در صورت استفاده از کلید موقت آن را دوباره وارد کنید. ترجمهٔ پوشه پروژه‌ها را در تاریخچه نگه می‌دارد. هر خروجی را جداگانه با نام جدید ذخیره کنید.
+
+### مدیریت کلید و ترجمهٔ زنده در نسخهٔ ۰٫۲٫۰
+
+- کلید تازه به‌صورت پیش‌فرض موقت است. کنار آن «ذخیره» را بزنید تا در اجرای بعدی هم در دسترس باشد. «تبدیل به موقت» نسخهٔ ذخیره‌شده را پاک می‌کند و کلید تا پایان نشست فعال می‌ماند.
+- برای حذف از برنامه و دستگاه، روی سطل زبالهٔ همان کلید بزنید و حذف کلید ذخیره‌شده را تأیید کنید. این کار کلید را در حساب گوگل باطل نمی‌کند.
+- روی آیکون میکروفون بالای صفحه بزنید. کلید و زبان مقصد را انتخاب کنید. اگر فقط متن را می‌خواهید، پخش صدا را خاموش کنید. با «شروع ترجمه» اجازهٔ دسترسی به میکروفون را بدهید. از هدفون استفاده کنید تا برنامه صدای ترجمه را دوباره دریافت نکند.
+- این بخش برای میکروفون است. صداهای داخلی دستگاه و تماس‌ها را مستقیماً دریافت نمی‌کند. برای توقف از دکمهٔ «توقف» استفاده کنید. پنهان شدن برنامه یا خروج از صفحه نیز جلسه را متوقف می‌کند.
+- برای ترجمهٔ زنده، دسترسی کلید به مدل Gemini Live Translate و اتصال اینترنت لازم است. خاموش کردن پخش فقط بلندگو را غیرفعال می‌کند و هزینهٔ تولید صوت را حذف نمی‌کند.
 
 ### Privacy and limits
 
-The Flutter app sends subtitle text, instructions, protected names and optional drafts directly to Google. Keys live in memory only. History contains plaintext subtitle projects in the application support directory. A completed batch is saved locally. Interrupted requests may be billed again on retry. Foreground processing on Android requires the app process to remain alive.
+The Flutter app sends subtitle text, instructions, protected names and optional drafts directly to Google. Keys are session-only by default. Saving uses flutter_secure_storage. Live mode sends microphone audio to Google and displays recent transcripts in memory without adding them to project history. History contains plaintext subtitle projects in the application support directory. A completed batch is saved locally. Interrupted requests may be billed again on retry. Foreground processing on Android requires the app process to remain alive.
 
-The mobile and desktop port targets Persian. UTF-8 and BOM-marked UTF-16 are supported. ASS/SSA uses standard dialogue fields. LRC has no explicit end times. Converting between formats can discard positioning, styling and metadata. Video import reads the first supported UTF-8 SubRip track in MKV or tx3g track in non-fragmented MP4. Check synchronization for edited timelines. Bitmap subtitles, OCR and live audio translation are outside this preview.
+The mobile and desktop port targets Persian. UTF-8 and BOM-marked UTF-16 are supported. ASS/SSA uses standard dialogue fields. LRC has no explicit end times. Converting between formats can discard positioning, styling and metadata. Video import reads the first supported UTF-8 SubRip track in MKV or tx3g track in non-fragmented MP4. Check synchronization for edited timelines. Bitmap subtitles and OCR are outside this preview.
 
 ### Build the Flutter app
 

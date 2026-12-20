@@ -38,6 +38,7 @@ class _Live extends State<Live> with WidgetsBindingObserver {
   StreamSubscription? input;
   Timer? timer;
   int keyIndex = 0, epoch = 0;
+  bool disposed = false;
   bool active = false, speak = true, starting = false, closing = false;
   String target = 'fa', source = '', translation = '', status = 'آماده';
   @override
@@ -56,13 +57,14 @@ class _Live extends State<Live> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     end().whenComplete(mic.dispose);
     super.dispose();
   }
 
   void update() {
-    if (mounted) setState(() {});
+    if (!disposed && mounted) setState(() {});
   }
 
   Future<void> end([String message = 'متوقف شد']) async {
@@ -89,7 +91,7 @@ class _Live extends State<Live> with WidgetsBindingObserver {
   Future<void> begin() async {
     if (active || starting || closing) return;
     final run = ++epoch;
-    bool current() => mounted && epoch == run;
+    bool current() => !disposed && mounted && epoch == run;
     starting = true;
     active = true;
     source = translation = '';
@@ -110,14 +112,24 @@ class _Live extends State<Live> with WidgetsBindingObserver {
         }
         sink = audio.setBufferStream(
           bufferingType: sound.BufferingType.released,
+          maxBufferSizeDuration: Duration(seconds: 45),
           bufferingTimeNeeds: 0.2,
           sampleRate: 24000,
         );
       }
-      final socket = await WebSocket.connect(
+      final connection = WebSocket.connect(
         'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
         headers: {'x-goog-api-key': widget.keys[keyIndex]},
-      ).timeout(Duration(seconds: 20));
+      );
+      final socket = await connection.timeout(
+        Duration(seconds: 20),
+        onTimeout: () {
+          connection.then((lateSocket) {
+            lateSocket.close();
+          }, onError: (_) {});
+          throw TimeoutException('Live connection');
+        },
+      );
       if (!current()) {
         socket.close();
         return;

@@ -464,6 +464,9 @@ class _Studio extends State<Studio> {
     child: TextField(
       controller: field(l),
       obscureText: secret,
+      autocorrect: !secret,
+      enableSuggestions: !secret,
+      enableIMEPersonalizedLearning: !secret,
       enabled: !busy,
       onChanged: (_) => refresh(),
       decoration: InputDecoration(
