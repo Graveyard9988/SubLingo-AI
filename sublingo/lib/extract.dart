@@ -8,7 +8,7 @@ String extract(String path) {
   final f = File(path).openSync();
   final out = Doc('srt');
   try {
-    int budget = 2000000;
+    int budget = 2000000, remaining = 16 * 1024 * 1024;
     int read(int pos, int count) {
       if (--budget < 0 || count < 1 || count > 8 || pos < 0)
         throw FormatException();
@@ -21,12 +21,15 @@ String extract(String path) {
     String str(int pos, int count) {
       if (count < 0 || count > 65536) throw FormatException();
       f.setPositionSync(pos);
-      return utf8.decode(f.readSync(count));
+      final bytes = f.readSync(count);
+      if (bytes.length != count) throw FormatException('Truncated text');
+      return utf8.decode(bytes);
     }
 
     void add(int start, int end, String text) {
       if (text.trim().isEmpty) return;
-      if (out.parts.length > 100000) throw FormatException();
+      remaining -= text.length;
+      if (remaining < 0 || out.parts.length >= 100000) throw FormatException();
       out.parts.add(Cue(start, end, text.trim()));
     }
 
@@ -41,6 +44,7 @@ String extract(String path) {
 
     Iterable<Box> boxes(Box parent) sync* {
       for (int p = parent.start; p < parent.end;) {
+        if (!mkv && parent.end - p < 8) throw FormatException('Truncated box');
         int start, end, id;
         if (mkv) {
           final (tag, h) = vint(p, true);

@@ -20,6 +20,7 @@ class KeyVault {
 
   Future<void> persist(String key, bool remember) async {
     if (!available) throw StateError('Storage unavailable');
+    if (key.trim().isEmpty) throw ArgumentError('Empty key');
     final next = {...saved};
     if (remember) {
       next.add(key);
@@ -31,6 +32,9 @@ class KeyVault {
     } else {
       await storage.write(key: _slot, value: jsonEncode(next.toList()));
     }
+    final stored = await storage.read(key: _slot);
+    if (stored != (next.isEmpty ? null : jsonEncode(next.toList())))
+      throw StateError('Storage verification failed');
     saved
       ..clear()
       ..addAll(next);

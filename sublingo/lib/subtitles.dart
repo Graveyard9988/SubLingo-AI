@@ -43,18 +43,27 @@ class Cue {
     this.prefix = '',
     this.settings = '',
   });
-  String get shown => answer.isEmpty ? source : answer;
+  bool needsReview = false;
+  bool get pending => answer.trim().isEmpty || needsReview;
+  void edit(String value) {
+    answer = value;
+    needsReview = false;
+  }
+
+  String get shown => answer.trim().isEmpty ? source : answer;
   Map toJson() => {
     's': start,
     'e': end,
     'a': source,
     'b': answer,
+    if (needsReview) 'review': true,
     'p': prefix,
     't': settings,
   };
   factory Cue.load(Map x) =>
       Cue(x['s'], x['e'], x['a'], prefix: x['p'], settings: x['t'])
-        ..answer = x['b'];
+        ..answer = x['b']
+        ..needsReview = x['review'] == true;
 }
 
 class Doc {
@@ -62,6 +71,39 @@ class Doc {
   List<Object> parts = [];
   Doc(this.format);
   List<Cue> get cues => parts.whereType<Cue>().toList();
+  bool canSplit(Cue cue) {
+    bool enough(String text) => RegExp(r'\S+\s+\S').hasMatch(text);
+    return !cue.needsReview &&
+        cue.end - cue.start >= 2 &&
+        enough(cue.source) &&
+        (cue.answer.trim().isEmpty || enough(cue.answer));
+  }
+
+  void split(Cue cue) {
+    if (!canSplit(cue)) throw FormatException('Cannot split');
+    (String, String) halves(String text) {
+      if (text.trim().isEmpty) return ('', '');
+      final tokens = RegExp(r'\S+').allMatches(text).toList();
+      final cut = tokens[tokens.length ~/ 2].start;
+      return (text.substring(0, cut).trimRight(), text.substring(cut));
+    }
+
+    final (a, b) = halves(cue.source);
+    final (x, y) = halves(cue.answer);
+    final mid = (cue.start + cue.end) ~/ 2;
+    final second = Cue(
+      mid,
+      cue.end,
+      b,
+      prefix: format == 'vtt' ? '' : cue.prefix,
+      settings: cue.settings,
+    )..answer = y;
+    parts.insert(parts.indexOf(cue) + 1, second);
+    cue.source = a;
+    cue.answer = x;
+    cue.end = mid;
+  }
+
   Map toJson() => {'format': format, 'parts': parts};
   factory Doc.load(Map x) =>
       Doc(x['format'])
@@ -93,20 +135,27 @@ class Doc {
         );
       }
     } else if (f == 'lrc') {
-      Cue? last;
+      final timed = <Cue>[];
       for (var l in text.split('\n')) {
         var matches = RegExp(r'\[(\d+:\d\d(?:\.\d+)?)\]').allMatches(l);
         if (matches.isEmpty) {
           d.parts.add(l);
           continue;
         }
+        final lyric = l.substring(matches.last.end);
         for (var m in matches) {
           var n = ms(m[1]!);
-          if (last != null && last.start < n) last.end = n;
-          last = Cue(n, n + 3000, l.substring(matches.last.end));
-          d.parts.add(last);
+          timed.add(Cue(n, n + 3000, lyric));
         }
       }
+      timed.sort((a, b) => a.start.compareTo(b.start));
+      int? next;
+      for (int i = timed.length - 1; i >= 0; i--) {
+        if (i + 1 < timed.length && timed[i + 1].start > timed[i].start)
+          next = timed[i + 1].start;
+        if (next != null) timed[i].end = next;
+      }
+      d.parts.addAll(timed);
     } else if (f == 'ass' || f == 'ssa') {
       for (var l in text.split('\n')) {
         if (!l.startsWith('Dialogue:')) {
@@ -134,7 +183,11 @@ class Doc {
     final same = f == format, block = f == 'srt' || f == 'vtt';
     var lines = <String>[];
     int index = 0;
-    if (!same && f == 'vtt') lines.add('WEBVTT');
+    if (f == 'vtt' &&
+        (!same ||
+            parts.isEmpty ||
+            !parts.first.toString().startsWith('WEBVTT')))
+      lines.add('WEBVTT');
     if (!same && (f == 'ass' || f == 'ssa'))
       lines.add(
         '[Script Info]\nScriptType: ' +
@@ -148,10 +201,19 @@ class Doc {
         if (same) lines.add(p.toString());
         continue;
       }
+      if (f != 'lrc' && p.shown.trim().isEmpty) continue;
       index++;
-      var a = stamp(p.start + shift, f),
-          b = stamp(p.end + shift, f),
-          v = p.shown;
+      final start = max(0, p.start + shift);
+      final duration = max(
+        (f == 'ass' || f == 'ssa') ? 10 : 1,
+        p.end - p.start,
+      );
+      var a = stamp(start, f),
+          b = stamp(start + duration, f),
+          v = p.shown
+              .trim()
+              .replaceAll(RegExp(r'\r\n?'), '\n')
+              .replaceAll(RegExp(r'\n[ \t]*\n+'), '\n');
       if (width > 0)
         v = v
             .split('\n')
@@ -171,7 +233,7 @@ class Doc {
                   .replaceAll(' \n', '\n');
             })
             .join('\n');
-      if (dual && p.answer.isNotEmpty) v = p.source + '\n' + v;
+      if (dual && p.answer.trim().isNotEmpty) v = p.source + '\n' + v;
       if (block) {
         var id = f == 'srt'
             ? '$index'

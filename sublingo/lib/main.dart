@@ -82,7 +82,8 @@ class _Studio extends State<Studio> {
     } catch (_) {
       status = 'دسترسی به مخزن کلید ممکن نشد. فقط کلید موقت فعال است.';
     }
-    if (mounted) setState(() => ready = true);
+    if (!mounted) return;
+    setState(() => ready = true);
     if (Platform.isAndroid) {
       bridge.setMethodCallHandler((call) async {
         if (call.method == 'shared' && !busy) {
@@ -147,12 +148,14 @@ class _Studio extends State<Studio> {
   Future<void> save() {
     if (id.isEmpty) return Future.value();
     final f = file(id), data = jsonEncode({'name': name, 'doc': doc});
-    pending = pending.catchError((_) {}).then((_) async {
+    pending = pending.then((_) async {
       final tmp = File(f.path + '.tmp');
       await tmp.writeAsString(data, flush: true);
       await tmp.rename(f.path);
     });
-    return pending;
+    final writing = pending;
+    pending = writing.catchError((_) {});
+    return writing;
   }
 
   void load(Doc d) {
@@ -176,6 +179,7 @@ class _Studio extends State<Studio> {
     load(d);
     undo.clear();
     redo.clear();
+    field('جست‌وجو').clear();
     await save();
     refresh(title);
   }
@@ -191,16 +195,30 @@ class _Studio extends State<Studio> {
           ..sort(
             (a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()),
           );
+    final labels = <File, String>{};
+    for (final item in files) {
+      try {
+        final data = jsonDecode(await item.readAsString());
+        if (data['name'] is String && Doc.load(data['doc']).cues.isNotEmpty)
+          labels[item] = data['name'];
+      } catch (_) {
+        continue;
+      }
+    }
     if (!mounted) return;
+    if (labels.isEmpty) {
+      refresh('پروژه قابل خواندن پیدا نشد');
+      return;
+    }
     final f = await showDialog<File>(
       context: context,
       builder: (c) => SimpleDialog(
         title: Text('پروژه‌های ذخیره‌شده'),
         children: [
-          for (var f in files)
+          for (var f in labels.keys)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(c, f),
-              child: Text(jsonDecode(f.readAsStringSync())['name']),
+              child: Text(labels[f]!),
             ),
         ],
       ),
@@ -213,6 +231,7 @@ class _Studio extends State<Studio> {
     out = doc.format;
     undo.clear();
     redo.clear();
+    field('جست‌وجو').clear();
     refresh(name);
   }
 
@@ -241,14 +260,27 @@ class _Studio extends State<Studio> {
 
   Future<void> pick(bool folder) async {
     if (folder) {
+      if (keys.isEmpty) {
+        refresh('ابتدا کلید را اضافه کنید');
+        return;
+      }
       final path = await FilePicker.platform.getDirectoryPath();
       if (path == null) return;
-      for (final f in Directory(path).listSync().whereType<File>()) {
+      int count = 0, skipped = 0;
+      await for (final f in Directory(path).list(followLinks: false)) {
+        if (f is! File) continue;
         if (stop) break;
         if (!formats.contains(f.path.split('.').last.toLowerCase())) continue;
-        await open(f.uri.pathSegments.last, await f.readAsBytes());
+        try {
+          await open(f.uri.pathSegments.last, await f.readAsBytes());
+        } on FormatException {
+          skipped++;
+          continue;
+        }
         await translate();
+        if (!stop) count++;
       }
+      if (!stop) refresh('پروژه‌ها: $count • فایل نامعتبر: $skipped');
     } else {
       var f = (await FilePicker.platform.pickFiles(
         type: FileType.custom,
@@ -260,6 +292,10 @@ class _Studio extends State<Studio> {
   }
 
   Future<void> export() async {
+    if (rows.isEmpty) {
+      refresh('ابتدا یک زیرنویس باز کنید');
+      return;
+    }
     final data = utf8.encode(
       doc.export(
         out,
@@ -275,6 +311,10 @@ class _Studio extends State<Studio> {
     if (path == null) return;
     if (Platform.isWindows) {
       final f = File(path);
+      if (await f.exists()) {
+        refresh('برای حفظ فایل قبلی نام دیگری انتخاب کنید');
+        return;
+      }
       await f.create(exclusive: true);
       await f.writeAsBytes(data, flush: true);
     }
@@ -291,15 +331,39 @@ class _Studio extends State<Studio> {
       stop = true;
       return;
     }
-    final api = Gemini(keys);
+    final reviewer = val('بازبین');
+    final temperature = double.tryParse(val('Temperature'));
+    if (val('مدل').isEmpty) {
+      refresh('مدل ترجمه را انتخاب کنید');
+      stop = true;
+      return;
+    }
+    if (val('Temperature').isNotEmpty &&
+        (temperature == null ||
+            !temperature.isFinite ||
+            temperature < 0 ||
+            temperature > 2)) {
+      refresh('Temperature باید بین صفر و دو باشد');
+      stop = true;
+      return;
+    }
     final todo = [
       for (int i = 0; i < rows.length; i++)
-        if ((selected.isEmpty
-                ? rows[i].answer.isEmpty
-                : selected.contains(i)) &&
+        if ((selected.isEmpty ? rows[i].pending : selected.contains(i)) &&
             rows[i].source.trim().isNotEmpty)
           i,
     ];
+    if (todo.isEmpty) {
+      refresh('همه خطوط ترجمه شده‌اند');
+      return;
+    }
+    if (reviewer.isEmpty &&
+        todo.any((i) => rows[i].needsReview && !selected.contains(i))) {
+      refresh('برای ادامهٔ پیش‌نویس، مدل بازبین را وارد کنید');
+      stop = true;
+      return;
+    }
+    final api = Gemini(keys);
     final clock = Stopwatch()..start();
     if (todo.isNotEmpty) checkpoint();
     if (Platform.isAndroid) {
@@ -319,26 +383,51 @@ class _Studio extends State<Studio> {
             '. ' +
             val('دستور دلخواه');
         refresh('ترجمه $i / ' + todo.length.toString());
-        var result = await api.call(
-          val('مدل'),
-          val('جایگزین'),
-          src,
-          prompt,
-          temp: double.tryParse(val('Temperature')),
-          stopped: () => stop,
-        );
-        if (val('بازبین').isNotEmpty && !stop)
-          result = await api.call(
-            val('بازبین'),
-            val('جایگزین'),
-            src,
-            prompt,
-            draft: result,
-            stopped: () => stop,
+        final fresh = {
+          for (final j in batch)
+            if (!rows[j].needsReview ||
+                selected.contains(j) ||
+                reviewer.isEmpty)
+              '$j': rows[j].source,
+        };
+        final result = {for (final j in batch) '$j': rows[j].answer};
+        if (fresh.isNotEmpty) {
+          result.addAll(
+            await api.call(
+              val('مدل'),
+              val('جایگزین'),
+              fresh,
+              prompt,
+              temp: temperature,
+              stopped: () => stop,
+            ),
           );
-        if (stop && val('بازبین').isNotEmpty) break;
-        for (var j in batch) {
-          rows[j].answer = polish(result['$j']!, digits);
+          if (reviewer.isNotEmpty) {
+            for (final j in batch) {
+              rows[j].answer = result['$j']!;
+              rows[j].needsReview = true;
+              selected.remove(j);
+            }
+            revision++;
+            await save();
+            refresh('پیش‌نویس ذخیره شد');
+          }
+        }
+        if (reviewer.isNotEmpty) {
+          if (stop) break;
+          result.addAll(
+            await api.call(
+              reviewer,
+              val('جایگزین'),
+              src,
+              prompt,
+              draft: result,
+              stopped: () => stop,
+            ),
+          );
+        }
+        for (final j in batch) {
+          rows[j].edit(polish(result['$j']!, digits));
           selected.remove(j);
         }
         revision++;
@@ -364,7 +453,13 @@ class _Studio extends State<Studio> {
       if (stop) refresh('متوقف شد');
     } finally {
       api.client.close();
-      if (Platform.isAndroid) await bridge.invokeMethod('stop');
+      if (Platform.isAndroid) {
+        try {
+          await bridge.invokeMethod('stop');
+        } on PlatformException {
+          refresh('توقف سرویس ناموفق بود');
+        }
+      }
     }
   }
 
@@ -400,7 +495,10 @@ class _Studio extends State<Studio> {
         return;
       }
     }
-    if (remove) keys.remove(k);
+    if (remove) {
+      keys.remove(k);
+      if (val('API Key') == k) field('API Key').clear();
+    }
     refresh(
       remove
           ? 'کلید حذف شد'
@@ -428,6 +526,7 @@ class _Studio extends State<Studio> {
     final g = Gemini([k]);
     try {
       final list = await g.models(k);
+      if (!mounted) return;
       if (!keys.contains(k)) keys.add(k);
       field('API Key').clear();
       models.addAll(list);
@@ -502,13 +601,9 @@ class _Studio extends State<Studio> {
   );
   @override
   Widget build(BuildContext context) {
-    final done = rows.where((r) => r.answer.isNotEmpty).length;
+    final done = rows.where((r) => !r.pending).length;
     final estimate =
-        rows.fold<int>(
-          0,
-          (n, r) => n + (r.answer.isEmpty ? r.source.length : 0),
-        ) ~/
-        3;
+        rows.fold<int>(0, (n, r) => n + (r.pending ? r.source.length : 0)) ~/ 3;
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -717,9 +812,19 @@ class _Studio extends State<Studio> {
                                       var a = selected.reduce(min),
                                           b = selected.reduce(max);
                                       if (b != a + 1) return;
+                                      if (rows[a].pending || rows[b].pending) {
+                                        if (rows[a].answer.isNotEmpty ||
+                                            rows[b].answer.isNotEmpty) {
+                                          refresh(
+                                            'برای ادغام، ترجمه و بازبینی هر دو خط را کامل کنید',
+                                          );
+                                          return;
+                                        }
+                                      }
                                       change(() {
                                         var x = rows[a], y = rows[b];
                                         x.end = max(x.end, y.end);
+                                        x.needsReview = false;
                                         x.source += '\n' + y.source;
                                         x.answer =
                                             x.answer.isEmpty || y.answer.isEmpty
@@ -731,28 +836,15 @@ class _Studio extends State<Studio> {
                                     }),
                                     button('تقسیم از وسط', () {
                                       if (selected.length != 1) return;
-                                      var r = rows[selected.first],
-                                          w = r.source.split(' ');
-                                      if (w.length < 2) return;
-                                      change(() {
-                                        var mid = (r.start + r.end) ~/ 2;
-                                        doc.parts.insert(
-                                          doc.parts.indexOf(r) + 1,
-                                          Cue(
-                                            mid,
-                                            r.end,
-                                            w.skip(w.length ~/ 2).join(' '),
-                                            prefix: doc.format == 'vtt'
-                                                ? ''
-                                                : r.prefix,
-                                            settings: r.settings,
-                                          ),
+                                      final r = rows[selected.first];
+                                      if (!doc.canSplit(r)) {
+                                        refresh(
+                                          'برای تقسیم، متن و ترجمه باید قابل تفکیک و بازبینی کامل باشد',
                                         );
-                                        r.source = w
-                                            .take(w.length ~/ 2)
-                                            .join(' ');
-                                        r.end = mid;
-                                        r.answer = '';
+                                        return;
+                                      }
+                                      change(() {
+                                        doc.split(r);
                                         selected.clear();
                                       });
                                     }),
@@ -832,7 +924,9 @@ class _Studio extends State<Studio> {
                                           (i > 0 && rows[i - 1].end > r.start
                                               ? ' • هم‌پوشانی'
                                               : '') +
-                                          (r.answer.isEmpty
+                                          (r.needsReview
+                                              ? ' • در انتظار بازبینی'
+                                              : r.pending
                                               ? ' • ترجمه نشده'
                                               : ''),
                                     ),
@@ -856,7 +950,7 @@ class _Studio extends State<Studio> {
                                             maxLines: null,
                                             onChanged: (v) {
                                               checkpoint();
-                                              r.answer = v;
+                                              r.edit(v);
                                               save().catchError(
                                                 (_) => refresh('ذخیره نشد'),
                                               );

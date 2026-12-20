@@ -14,6 +14,7 @@ class Gemini {
   String used = '';
   Future<List<String>> models(String key) async {
     final names = <String>[];
+    final seen = <String>{};
     String? page;
     do {
       final r = await client
@@ -35,6 +36,8 @@ class Gemini {
           names.add(m['name'].substring(7));
       }
       page = data['nextPageToken'];
+      if (page != null && !seen.add(page))
+        throw FormatException('Repeated page');
     } while (page != null && page.isNotEmpty);
     return names;
   }
@@ -49,6 +52,9 @@ class Gemini {
     bool Function()? stopped,
   }) async {
     if (keys.isEmpty) throw FormatException('API key');
+    if (model.trim().isEmpty) throw FormatException('Model ID');
+    if (temp != null && (!temp.isFinite || temp < 0 || temp > 2))
+      throw FormatException('Temperature');
     int status = 0;
     for (var id in {model, fallback}.where((e) => e.isNotEmpty)) {
       id = id.replaceFirst(RegExp('^models/'), '');
@@ -111,37 +117,47 @@ class Gemini {
           }
           status = r.statusCode;
           if (status != 200) {
-            if (status == 404) break;
+            if (status == 404 && keys.length == 1) break;
             continue;
           }
-          final data = jsonDecode(utf8.decode(r.bodyBytes)),
-              u = data['usageMetadata'];
-          input += (u?['promptTokenCount'] as int?) ?? 0;
-          output +=
-              ((u?['candidatesTokenCount'] as int?) ?? 0) +
-              ((u?['thoughtsTokenCount'] as int?) ?? 0);
-          used = id;
-          final candidates = data['candidates'];
-          if (candidates == null || candidates.isEmpty)
-            throw FormatException('No translation');
-          final parts = candidates[0]['content']?['parts'] as List?;
-          if (parts == null) throw FormatException('Empty');
-          final result = jsonDecode(
-            parts
-                .where((p) => p['thought'] != true)
-                .map((p) => p['text'] ?? '')
-                .join(),
-          );
-          if (result is! Map ||
-              result.length != lines.length ||
-              lines.keys.any(
-                (k) =>
-                    result[k] is! String ||
-                    result[k].trim().isEmpty ||
-                    RegExp(r'\n\s*\n|-->').hasMatch(result[k]),
-              ))
-            throw FormatException('Invalid cue IDs or text');
-          return result.cast<String, String>();
+          try {
+            final data = jsonDecode(utf8.decode(r.bodyBytes)),
+                u = data['usageMetadata'];
+            input += (u?['promptTokenCount'] as int?) ?? 0;
+            output +=
+                ((u?['candidatesTokenCount'] as int?) ?? 0) +
+                ((u?['thoughtsTokenCount'] as int?) ?? 0);
+            used = id;
+            final candidates = data['candidates'];
+            if (candidates == null || candidates.isEmpty)
+              throw FormatException('No translation');
+            final parts = candidates[0]['content']?['parts'] as List?;
+            if (parts == null) throw FormatException('Empty');
+            final result = jsonDecode(
+              parts
+                  .where((p) => p['thought'] != true)
+                  .map((p) => p['text'] ?? '')
+                  .join(),
+            );
+            if (result is! Map ||
+                result.length != lines.length ||
+                lines.keys.any(
+                  (k) =>
+                      result[k] is! String ||
+                      result[k].trim().isEmpty ||
+                      RegExp(r'\r|\n\s*\n|-->').hasMatch(result[k]),
+                ))
+              throw FormatException('Invalid cue IDs or text');
+            return {
+              for (final k in lines.keys) k: (result[k] as String).trim(),
+            };
+          } on FormatException {
+            if (fallback.isEmpty ||
+                id == fallback.replaceFirst(RegExp('^models/'), ''))
+              rethrow;
+            status = 422;
+            break;
+          }
         }
         if (![0, 408, 429, 500, 502, 503, 504].contains(status)) break;
       }

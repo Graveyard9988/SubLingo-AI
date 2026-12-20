@@ -21,7 +21,10 @@ Map<String, dynamic> setup(String language) => {
 };
 String appendCaption(String old, String? chunk) {
   final text = old + (chunk ?? '');
-  return text.length > 4000 ? text.substring(text.length - 4000) : text;
+  if (text.length <= 4000) return text;
+  int start = text.length - 4000;
+  if (text.codeUnitAt(start) & 0xfc00 == 0xdc00) start++;
+  return text.substring(start);
 }
 
 class Live extends StatefulWidget {
@@ -67,23 +70,33 @@ class _Live extends State<Live> with WidgetsBindingObserver {
     if (!disposed && mounted) setState(() {});
   }
 
-  Future<void> end([String message = 'متوقف شد']) async {
-    if (closing) return;
+  Future<void>? shutdown;
+  Future<void> end([String message = 'متوقف شد']) =>
+      shutdown ??= closeSession(message).whenComplete(() {
+        shutdown = null;
+      });
+  Future<void> closeSession(String message) async {
     closing = true;
     epoch++;
     active = false;
     timer?.cancel();
     final socket = ws;
     ws = null;
-    socket?.close();
+    if (socket != null) {
+      unawaited(socket.close().then<void>((_) {}, onError: (_) {}));
+    }
     status = message;
     update();
     try {
       await input?.cancel();
-      input = null;
+    } catch (_) {}
+    input = null;
+    try {
       await mic.stop();
     } catch (_) {}
-    if (audio.isInitialized) audio.deinit();
+    try {
+      if (audio.isInitialized) audio.deinit();
+    } catch (_) {}
     closing = false;
     update();
   }
@@ -163,17 +176,22 @@ class _Live extends State<Live> with WidgetsBindingObserver {
           }
           input = stream.listen(
             (bytes) {
-              if (current() && socket.readyState == WebSocket.open)
-                socket.add(
-                  jsonEncode({
-                    'realtimeInput': {
-                      'audio': {
-                        'mimeType': 'audio/pcm;rate=16000',
-                        'data': base64Encode(bytes),
+              if (current() && socket.readyState == WebSocket.open) {
+                try {
+                  socket.add(
+                    jsonEncode({
+                      'realtimeInput': {
+                        'audio': {
+                          'mimeType': 'audio/pcm;rate=16000',
+                          'data': base64Encode(bytes),
+                        },
                       },
-                    },
-                  }),
-                );
+                    }),
+                  );
+                } catch (_) {
+                  end('اتصال قطع شد');
+                }
+              }
             },
             onError: (_) {
               if (current()) end('خطای میکروفون');
@@ -193,8 +211,8 @@ class _Live extends State<Live> with WidgetsBindingObserver {
           c['outputTranscription']?['text'],
         );
         if (c['turnComplete'] == true) {
-          source += '\n';
-          translation += '\n';
+          source = appendCaption(source, '\n');
+          translation = appendCaption(translation, '\n');
         }
         if (sink != null) {
           for (final p in c['modelTurn']?['parts'] ?? []) {
