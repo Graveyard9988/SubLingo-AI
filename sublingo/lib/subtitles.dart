@@ -173,10 +173,10 @@ class Doc {
             .join('\n');
       if (dual && p.answer.isNotEmpty) v = p.source + '\n' + v;
       if (block) {
-        var id = same
-            ? p.prefix
-            : f == 'srt'
+        var id = f == 'srt'
             ? '$index'
+            : same
+            ? p.prefix
             : '';
         lines.add(
           (id.isEmpty ? '' : '$id\n') +

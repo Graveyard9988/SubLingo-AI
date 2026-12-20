@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
+import 'extract.dart';
 import 'package:flutter/services.dart';
 import 'dart:math';
 
@@ -372,6 +374,17 @@ class _Studio extends State<Studio> {
     }
   }
 
+  Future<void> extractMovie() async {
+    final f = (await FilePicker.platform.pickFiles(
+      type: FileType.video,
+    ))?.files.single;
+    if (f == null || f.path == null) return;
+    final path = f.path!;
+    refresh('استخراج اولین زیرنویس متنی');
+    final data = await Isolate.run(() => extract(path));
+    if (!stop) await open(f.name + '.srt', utf8.encode(data));
+  }
+
   Future<void> movie() async {
     final path = (await FilePicker.platform.pickFiles(
       type: FileType.video,
@@ -583,6 +596,10 @@ class _Studio extends State<Studio> {
                                     input('تأخیر ms'),
                                     input('طول خط'),
                                     button('ویدئو', () => guard(movie)),
+                                    button(
+                                      'استخراج MKV / MP4',
+                                      () => guard(extractMovie),
+                                    ),
                                     button('واگرد', () => restore(undo, redo)),
                                     button(
                                       'بازانجام',
