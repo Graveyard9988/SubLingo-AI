@@ -1,0 +1,748 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
+import 'package:crypto/crypto.dart';
+
+import 'subtitles.dart';
+import 'gemini.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
+  runApp(
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        colorSchemeSeed: Colors.teal,
+        brightness: Brightness.dark,
+        useMaterial3: true,
+      ),
+      home: Studio(),
+    ),
+  );
+}
+
+class Studio extends StatefulWidget {
+  @override
+  State<Studio> createState() => _Studio();
+}
+
+const formats = ['srt', 'vtt', 'ass', 'ssa', 'lrc'];
+
+class _Studio extends State<Studio> {
+  final values = <String, TextEditingController>{};
+  TextEditingController field(String label, [String value = '']) =>
+      values.putIfAbsent(label, () => TextEditingController(text: value));
+  String val(String l) => field(l).text.trim();
+  final keys = <String>[],
+      models = <String>{'gemini-4-neon', 'gemini-4-carbon', 'gemini-helium'};
+  final selected = <int>{}, undo = <String>[], redo = <String>[];
+  late Directory dir;
+  Doc doc = Doc('srt');
+  List<Cue> rows = [];
+  String id = '',
+      name = '',
+      style = 'سینمایی',
+      digits = 'اصلی',
+      out = 'srt',
+      status = 'یک فایل زیرنویس باز کنید';
+  bool busy = false, stop = false, dual = false, ready = false;
+  int revision = 0;
+  Player? player;
+  VideoController? video;
+  Future<void> pending = Future.value();
+  @override
+  void initState() {
+    super.initState();
+    field('مدل', 'gemini-4-neon');
+    init();
+  }
+
+  Future<void> init() async {
+    dir = await (await getApplicationSupportDirectory()).create(
+      recursive: true,
+    );
+    if (mounted) setState(() => ready = true);
+  }
+
+  @override
+  void dispose() {
+    stop = true;
+    player?.dispose();
+    for (final c in values.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  void refresh([String? msg]) {
+    if (mounted)
+      setState(() {
+        if (msg != null) status = msg;
+      });
+  }
+
+  Future<void> guard(Future<void> Function() task) async {
+    if (busy) return;
+    busy = true;
+    stop = false;
+    refresh();
+    try {
+      await task();
+    } catch (e) {
+      refresh(
+        stop
+            ? 'متوقف شد'
+            : e is HttpException
+            ? e.message
+            : e is FormatException
+            ? 'قالب، کدگذاری یا پاسخ نامعتبر'
+            : 'خطا در خواندن، ذخیره یا اتصال',
+      );
+    } finally {
+      busy = false;
+      refresh();
+    }
+  }
+
+  File file(String key) => File(dir.path + '/$key.json');
+  Future<void> save() {
+    if (id.isEmpty) return Future.value();
+    final f = file(id), data = jsonEncode({'name': name, 'doc': doc});
+    pending = pending.catchError((_) {}).then((_) async {
+      final tmp = File(f.path + '.tmp');
+      await tmp.writeAsString(data, flush: true);
+      await tmp.rename(f.path);
+    });
+    return pending;
+  }
+
+  void load(Doc d) {
+    doc = d;
+    rows = d.cues;
+    selected.clear();
+    revision++;
+  }
+
+  Future<void> open(String title, List<int> bytes) async {
+    await pending;
+    final ext = title.split('.').last.toLowerCase();
+    final key = sha256.convert([...utf8.encode(ext), ...bytes]).toString();
+    final f = file(key);
+    final d = await f.exists()
+        ? Doc.load(jsonDecode(await f.readAsString())['doc'])
+        : Doc.parse(decode(bytes), ext);
+    id = key;
+    name = title;
+    out = d.format;
+    load(d);
+    undo.clear();
+    redo.clear();
+    await save();
+    refresh(title);
+  }
+
+  Future<void> history() async {
+    await pending;
+    final files =
+        dir
+            .listSync()
+            .whereType<File>()
+            .where((f) => RegExp(r'[0-9a-f]{64}\.json$').hasMatch(f.path))
+            .toList()
+          ..sort(
+            (a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()),
+          );
+    if (!mounted) return;
+    final f = await showDialog<File>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: Text('پروژه‌های ذخیره‌شده'),
+        children: [
+          for (var f in files)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(c, f),
+              child: Text(jsonDecode(f.readAsStringSync())['name']),
+            ),
+        ],
+      ),
+    );
+    if (f == null) return;
+    var data = jsonDecode(await f.readAsString());
+    load(Doc.load(data['doc']));
+    id = f.uri.pathSegments.last.split('.').first;
+    name = data['name'];
+    out = doc.format;
+    undo.clear();
+    redo.clear();
+    refresh(name);
+  }
+
+  void checkpoint() {
+    undo.add(jsonEncode(doc));
+    if (undo.length > 25) undo.removeAt(0);
+    redo.clear();
+  }
+
+  void change(void Function() action) {
+    checkpoint();
+    action();
+    rows = doc.cues;
+    revision++;
+    save().catchError((_) => refresh('ذخیره نشد'));
+    refresh();
+  }
+
+  void restore(List<String> from, List<String> to) {
+    if (from.isEmpty) return;
+    to.add(jsonEncode(doc));
+    load(Doc.load(jsonDecode(from.removeLast())));
+    save().catchError((_) => refresh('ذخیره نشد'));
+    refresh();
+  }
+
+  Future<void> pick(bool folder) async {
+    if (folder) {
+      final path = await FilePicker.platform.getDirectoryPath();
+      if (path == null) return;
+      for (final f in Directory(path).listSync().whereType<File>()) {
+        if (stop) break;
+        if (!formats.contains(f.path.split('.').last.toLowerCase())) continue;
+        await open(f.uri.pathSegments.last, await f.readAsBytes());
+        await translate();
+      }
+    } else {
+      var f = (await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: formats,
+        withData: true,
+      ))?.files.single;
+      if (f != null) await open(f.name, f.bytes!);
+    }
+  }
+
+  Future<void> export() async {
+    final data = utf8.encode(
+      doc.export(
+        out,
+        dual: dual,
+        shift: int.tryParse(val('تأخیر ms')) ?? 0,
+        width: int.tryParse(val('طول خط')) ?? 0,
+      ),
+    );
+    var path = await FilePicker.platform.saveFile(
+      fileName: name.replaceFirst(RegExp(r'\.[^.]+$'), '') + '.fa.$out',
+      bytes: data,
+    );
+    if (path == null) return;
+    if (Platform.isWindows) {
+      final f = File(path);
+      await f.create(exclusive: true);
+      await f.writeAsBytes(data, flush: true);
+    }
+    refresh('خروجی ذخیره شد');
+  }
+
+  double cost(int a, int b) =>
+      (a * (double.tryParse(val('ورودی')) ?? 0) +
+          b * (double.tryParse(val('خروجی')) ?? 0)) /
+      1000000;
+  Future<void> translate() async {
+    if (keys.isEmpty) {
+      refresh('ابتدا کلید را آزمایش و اضافه کنید');
+      stop = true;
+      return;
+    }
+    final api = Gemini(keys);
+    final todo = [
+      for (int i = 0; i < rows.length; i++)
+        if ((selected.isEmpty
+                ? rows[i].answer.isEmpty
+                : selected.contains(i)) &&
+            rows[i].source.trim().isNotEmpty)
+          i,
+    ];
+    final clock = Stopwatch()..start();
+    if (todo.isNotEmpty) checkpoint();
+    try {
+      for (int i = 0; i < todo.length && !stop; i += 16) {
+        var batch = todo.skip(i).take(16);
+        final src = {for (final j in batch) '$j': rows[j].source};
+        final prompt =
+            'Style: $style. Keep these names unchanged: ' +
+            val('نام‌های ثابت') +
+            '. ' +
+            val('دستور دلخواه');
+        refresh('ترجمه $i / ' + todo.length.toString());
+        var result = await api.call(
+          val('مدل'),
+          val('جایگزین'),
+          src,
+          prompt,
+          temp: double.tryParse(val('Temperature')),
+          stopped: () => stop,
+        );
+        if (val('بازبین').isNotEmpty && !stop)
+          result = await api.call(
+            val('بازبین'),
+            val('جایگزین'),
+            src,
+            prompt,
+            draft: result,
+            stopped: () => stop,
+          );
+        if (stop && val('بازبین').isNotEmpty) break;
+        for (var j in batch) {
+          rows[j].answer = polish(result['$j']!, digits);
+          selected.remove(j);
+        }
+        revision++;
+        await save();
+        final done = i + batch.length,
+            secs = max(1, clock.elapsedMilliseconds) / 1000,
+            eta = ((todo.length - done) * secs / done).ceil();
+        refresh(
+          '$done / ' +
+              todo.length.toString() +
+              ' • ' +
+              api.used +
+              ' • ' +
+              (done / secs).toStringAsFixed(1) +
+              ' خط/ثانیه • $eta ثانیه • ' +
+              (api.input + api.output).toString() +
+              ' توکن' +
+              (val('ورودی').isEmpty
+                  ? ''
+                  : ' • ≈ \$' + cost(api.input, api.output).toStringAsFixed(5)),
+        );
+      }
+      if (stop) refresh('متوقف شد');
+    } finally {
+      api.client.close();
+    }
+  }
+
+  Future<void> addKey() async {
+    final k = val('API Key');
+    if (k.isEmpty) return;
+    final g = Gemini([k]);
+    try {
+      final list = await g.models(k);
+      if (!keys.contains(k)) keys.add(k);
+      field('API Key').clear();
+      models.addAll(list);
+      refresh('تعداد مدل‌های سازگار با تولید محتوا: ' + list.length.toString());
+    } finally {
+      g.client.close();
+    }
+  }
+
+  Future<void> movie() async {
+    final path = (await FilePicker.platform.pickFiles(type: FileType.video))
+        ?.files
+        .single
+        .path;
+    if (path == null) return;
+    player ??= Player();
+    video ??= VideoController(player!);
+    await player!.open(Media(path));
+    refresh();
+  }
+
+  Widget input(String l, {bool secret = false, double w = 175}) => SizedBox(
+    width: w,
+    child: TextField(
+      controller: field(l),
+      obscureText: secret,
+      enabled: !busy,
+      onChanged: (_) => refresh(),
+      decoration: InputDecoration(
+        labelText: l,
+        border: OutlineInputBorder(),
+        isDense: true,
+      ),
+    ),
+  );
+  Widget button(String label, VoidCallback action) => OutlinedButton(
+    onPressed: busy || !ready ? null : action,
+    child: Text(label),
+  );
+  Widget menu(
+    String value,
+    Iterable<String> items,
+    void Function(String) update,
+  ) => DropdownButton<String>(
+    value: value,
+    items: [for (var x in items) DropdownMenuItem(value: x, child: Text(x))],
+    onChanged: busy
+        ? null
+        : (x) {
+            update(x!);
+            refresh();
+          },
+  );
+  Widget group(List<Widget> children) => Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: children,
+  );
+  @override
+  Widget build(BuildContext context) {
+    final done = rows.where((r) => r.answer.isNotEmpty).length;
+    final estimate =
+        rows.fold<int>(
+          0,
+          (n, r) => n + (r.answer.isEmpty ? r.source.length : 0),
+        ) ~/
+        3;
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text('SubLingo AI'),
+          actions: [
+            button('تاریخچه', () => guard(history)),
+            SizedBox(width: 8),
+          ],
+        ),
+        body: SafeArea(
+          child: DropTarget(
+            onDragDone: (d) {
+              if (d.files.isNotEmpty && ready)
+                guard(() async {
+                  var f = d.files.first;
+                  await open(f.name, await f.readAsBytes());
+                });
+            },
+            child: Padding(
+              padding: EdgeInsets.all(12),
+              child: Column(
+                children: [
+                  group([
+                    button('باز کردن', () => guard(() => pick(false))),
+                    button('خروجی', () => guard(export)),
+                    FilledButton(
+                      onPressed: busy
+                          ? () {
+                              stop = true;
+                              refresh('توقف پس از درخواست جاری');
+                            }
+                          : rows.isEmpty
+                          ? null
+                          : () => guard(translate),
+                      child: Text(
+                        busy
+                            ? 'توقف'
+                            : selected.isEmpty
+                            ? 'ترجمه / ادامه'
+                            : 'ترجمه انتخابی',
+                      ),
+                    ),
+                  ]),
+                  Text(status, maxLines: 2, overflow: TextOverflow.ellipsis),
+                  if (rows.isNotEmpty)
+                    LinearProgressIndicator(value: done / rows.length),
+                  Expanded(
+                    child: CustomScrollView(
+                      slivers: [
+                        SliverToBoxAdapter(
+                          child: Column(
+                            children: [
+                              ExpansionTile(
+                                title: Text(
+                                  'Gemini • ' +
+                                      keys.length.toString() +
+                                      ' کلید',
+                                ),
+                                initiallyExpanded: rows.isEmpty,
+                                children: [
+                                  group([
+                                    Text(
+                                      'کلیدها فقط در حافظه می‌مانند. متن برای Google ارسال می‌شود. سوابق روی دستگاه ذخیره می‌شوند.',
+                                    ),
+                                    input('API Key', secret: true),
+                                    button(
+                                      'بررسی و افزودن',
+                                      () => guard(addKey),
+                                    ),
+                                    for (int i = 0; i < keys.length; i++)
+                                      InputChip(
+                                        label: Text(
+                                          'کلید ' + (i + 1).toString(),
+                                        ),
+                                        onDeleted: busy
+                                            ? null
+                                            : () {
+                                                keys.removeAt(i);
+                                                refresh();
+                                              },
+                                      ),
+                                    input('مدل'),
+                                    PopupMenuButton<String>(
+                                      enabled: !busy,
+                                      onSelected: (s) {
+                                        field('مدل').text = s;
+                                        refresh();
+                                      },
+                                      itemBuilder: (_) => [
+                                        for (var m in models)
+                                          PopupMenuItem(
+                                            value: m,
+                                            child: Text(m),
+                                          ),
+                                      ],
+                                      child: Text('فهرست مدل‌ها ▾'),
+                                    ),
+                                    input('بازبین'),
+                                    input('جایگزین'),
+                                    input('Temperature'),
+                                    menu(style, [
+                                      'سینمایی',
+                                      'رسمی',
+                                      'محاوره‌ای',
+                                      'انیمه',
+                                      'مستند',
+                                    ], (v) => style = v),
+                                    menu(digits, [
+                                      'اصلی',
+                                      'فارسی',
+                                      'انگلیسی',
+                                    ], (v) => digits = v),
+                                    input('نام‌های ثابت'),
+                                    input('دستور دلخواه'),
+                                    Text('نرخ دلاری به ازای یک میلیون توکن'),
+                                    input('ورودی'),
+                                    input('خروجی'),
+                                    if (val('ورودی').isNotEmpty)
+                                      Text(
+                                        'تخمین تقریبی متن بدون سربار پرامپت ≈ \$' +
+                                            (cost(estimate, estimate * 2) *
+                                                    (val('بازبین').isEmpty
+                                                        ? 1
+                                                        : 2))
+                                                .toStringAsFixed(4),
+                                      ),
+                                    button(
+                                      'ترجمه پوشه و ذخیره در تاریخچه',
+                                      () => guard(() => pick(true)),
+                                    ),
+                                  ]),
+                                ],
+                              ),
+                              ExpansionTile(
+                                title: Text(
+                                  'ویرایش و خروجی • $done / ' +
+                                      rows.length.toString(),
+                                ),
+                                children: [
+                                  group([
+                                    menu(out, formats, (v) => out = v),
+                                    FilterChip(
+                                      label: Text('دوزبانه'),
+                                      selected: dual,
+                                      onSelected: (b) {
+                                        dual = b;
+                                        refresh();
+                                      },
+                                    ),
+                                    input('تأخیر ms'),
+                                    input('طول خط'),
+                                    button('ویدئو', () => guard(movie)),
+                                    button('واگرد', () => restore(undo, redo)),
+                                    button(
+                                      'بازانجام',
+                                      () => restore(redo, undo),
+                                    ),
+                                    input('جست‌وجو'),
+                                    input('جایگزینی'),
+                                    button('جایگزینی همه', () {
+                                      if (val('جست‌وجو').isNotEmpty)
+                                        change(() {
+                                          for (final r in rows) {
+                                            r.answer = r.answer.replaceAll(
+                                              val('جست‌وجو'),
+                                              val('جایگزینی'),
+                                            );
+                                          }
+                                        });
+                                    }),
+                                    button('ادغام دو خط', () {
+                                      if (selected.length != 2) return;
+                                      var a = selected.reduce(min),
+                                          b = selected.reduce(max);
+                                      if (b != a + 1) return;
+                                      change(() {
+                                        var x = rows[a], y = rows[b];
+                                        x.end = max(x.end, y.end);
+                                        x.source += '\n' + y.source;
+                                        x.answer =
+                                            x.answer.isEmpty || y.answer.isEmpty
+                                            ? ''
+                                            : x.answer + '\n' + y.answer;
+                                        doc.parts.remove(y);
+                                        selected.clear();
+                                      });
+                                    }),
+                                    button('تقسیم از وسط', () {
+                                      if (selected.length != 1) return;
+                                      var r = rows[selected.first],
+                                          w = r.source.split(' ');
+                                      if (w.length < 2) return;
+                                      change(() {
+                                        var mid = (r.start + r.end) ~/ 2;
+                                        doc.parts.insert(
+                                          doc.parts.indexOf(r) + 1,
+                                          Cue(
+                                            mid,
+                                            r.end,
+                                            w.skip(w.length ~/ 2).join(' '),
+                                            prefix: doc.format == 'vtt'
+                                                ? ''
+                                                : r.prefix,
+                                            settings: r.settings,
+                                          ),
+                                        );
+                                        r.source = w
+                                            .take(w.length ~/ 2)
+                                            .join(' ');
+                                        r.end = mid;
+                                        r.answer = '';
+                                        selected.clear();
+                                      });
+                                    }),
+                                  ]),
+                                ],
+                              ),
+                              if (video != null)
+                                SizedBox(
+                                  height: 240,
+                                  child: Stack(
+                                    children: [
+                                      Video(controller: video!),
+                                      Positioned(
+                                        left: 0,
+                                        right: 0,
+                                        bottom: 40,
+                                        child: IgnorePointer(
+                                          child: StreamBuilder<Duration>(
+                                            stream: player!.stream.position,
+                                            builder: (c, s) {
+                                              var n =
+                                                  (s.data?.inMilliseconds ??
+                                                      0) -
+                                                  (int.tryParse(
+                                                        val('تأخیر ms'),
+                                                      ) ??
+                                                      0);
+                                              return Text(
+                                                rows
+                                                    .where(
+                                                      (r) =>
+                                                          r.start <= n &&
+                                                          r.end > n,
+                                                    )
+                                                    .map((r) => r.shown)
+                                                    .join('\n'),
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  backgroundColor:
+                                                      Colors.black87,
+                                                ),
+                                              );
+                                            },
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              Text(name),
+                            ],
+                          ),
+                        ),
+                        SliverList.builder(
+                          itemCount: rows.length,
+                          itemBuilder: (c, i) {
+                            final r = rows[i];
+                            if (!r.source.contains(val('جست‌وجو')) &&
+                                !r.answer.contains(val('جست‌وجو')))
+                              return SizedBox.shrink();
+                            return Card(
+                              child: Column(
+                                children: [
+                                  CheckboxListTile(
+                                    value: selected.contains(i),
+                                    onChanged: busy
+                                        ? null
+                                        : (v) {
+                                            if (v!)
+                                              selected.add(i);
+                                            else
+                                              selected.remove(i);
+                                            refresh();
+                                          },
+                                    title: Text(
+                                      stamp(r.start, 'srt') +
+                                          (i > 0 && rows[i - 1].end > r.start
+                                              ? ' • هم‌پوشانی'
+                                              : '') +
+                                          (r.answer.isEmpty
+                                              ? ' • ترجمه نشده'
+                                              : ''),
+                                    ),
+                                  ),
+                                  Padding(
+                                    padding: EdgeInsets.all(10),
+                                    child: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            r.source,
+                                            textDirection: TextDirection.ltr,
+                                          ),
+                                        ),
+                                        SizedBox(width: 8),
+                                        Expanded(
+                                          child: TextFormField(
+                                            key: ValueKey('$revision-$i'),
+                                            initialValue: r.answer,
+                                            enabled: !busy,
+                                            maxLines: null,
+                                            onChanged: (v) {
+                                              checkpoint();
+                                              r.answer = v;
+                                              save().catchError(
+                                                (_) => refresh('ذخیره نشد'),
+                                              );
+                                              refresh();
+                                            },
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
